@@ -13,6 +13,7 @@ AudioDownloader.  This file does only orchestration:
 Anything more interesting belongs in one of ``src/*`` modules.
 """
 
+import os
 import time
 import traceback
 
@@ -25,7 +26,7 @@ from src.runtime.reporter import Reporter
 from src.runtime.scheduler import Scheduler
 from src.ai.summarizer import Summarizer
 from src.ai.transcriber import Transcriber
-from src.api.webvpn import SecondFactorError, WebVPNSession
+from src.api.webvpn import LoginRejected, WebVPNSession
 
 
 def login_with_retry(max_attempts: int = 10) -> WebVPNSession:
@@ -46,7 +47,7 @@ def login_with_retry(max_attempts: int = 10) -> WebVPNSession:
             print("[Login] iCourse CAS...")
             vpn.authenticate_icourse()
             return vpn
-        except SecondFactorError:
+        except LoginRejected:
             vpn.session.close()
             raise
         except Exception as e:
@@ -330,6 +331,8 @@ def run():
 
     try:
         all_lectures = _enumerate_lectures(client, db, reporter)
+        if os.environ.get("CHECK_ONE_LECTURE") == "1":
+            all_lectures = all_lectures[:1]
         _drive_lectures(
             client, db, scheduler, transcriber, summarizer, reporter,
             all_lectures, email_items,

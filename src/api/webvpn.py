@@ -22,7 +22,11 @@ import base64
 from src.runtime import config
 
 
-class SecondFactorError(RuntimeError):
+class LoginRejected(RuntimeError):
+    """The identity provider explicitly rejected the login."""
+
+
+class SecondFactorError(LoginRejected):
     """Stop automatic password retries when a second factor needs attention."""
 
 
@@ -246,7 +250,7 @@ class WebVPNSession:
         if not lck:
             raise RuntimeError(
                 f"Failed to extract lck from CAS redirect chain "
-                f"(final URL: {resp.url[:120]})"
+                f"(status={resp.status_code})"
             )
 
         entity_id = config.ICOURSE_BASE
@@ -324,7 +328,7 @@ class WebVPNSession:
         data = resp.json()
 
         if str(data.get("code")) != "200":
-            raise RuntimeError(
+            raise LoginRejected(
                 f"iCourse CAS auth failed (code={data.get('code')})"
             )
 
@@ -393,8 +397,7 @@ class WebVPNSession:
             except Exception:
                 pass
 
-        print("    Could not verify iCourse auth via API, proceeding...")
-        return True
+        raise RuntimeError("iCourse session verification did not succeed")
 
     def get(self, url: str, **kwargs) -> requests.Response:
         """GET request through WebVPN. Converts URL automatically."""
@@ -552,7 +555,7 @@ class WebVPNSession:
         data = resp.json()
 
         if str(data.get("code")) != "200":
-            raise RuntimeError(
+            raise LoginRejected(
                 f"Authentication failed (code={data.get('code')})"
             )
 

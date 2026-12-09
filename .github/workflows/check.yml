@@ -6,6 +6,11 @@ on:
     # 设计这个奇怪的时间是为了避免整点时的github队列峰值，避免排队过久。
     - cron: "36 11 * * *"
   workflow_dispatch:
+    inputs:
+      check_one_lecture:
+        description: Process at most one pending lecture for an end-to-end check
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -173,6 +178,8 @@ jobs:
       - name: Run
         timeout-minutes: 350
         env:
+          CHECK_ONE_LECTURE: ${{ inputs.check_one_lecture && '1' || '0' }}
+          USE_OFFICIAL_TRANSCRIPT: '1'
           StuId: ${{ secrets.STUID }}
           UISPsw: ${{ secrets.UISPSW }}
           UIS_TOTP_SECRET: ${{ secrets.UIS_TOTP_SECRET }}
@@ -189,7 +196,8 @@ jobs:
         run: |
           eval "$(python scripts/provider_env.py)"
           unset SECRETS_CONTEXT
-          python -u main.py
+          python -u main.py >/dev/null 2>&1
+          sqlite3 data/icourse.db "SELECT 'Processed lectures: ' || COUNT(processed_at) || ', accepted for email: ' || COUNT(emailed_at) FROM lectures;"
 
       - name: Deploy database to data branch
         if: always()

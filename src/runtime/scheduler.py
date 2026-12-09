@@ -85,9 +85,9 @@ class PrefetchCache:
 
     def _download_one(self, client, item: dict, sub_id: str) -> bytes | None:
         """Image-pool worker body. Goes through the module-level
-        ``icourse.fetch_ppt_image`` so tests can monkey-patch it."""
+        ``icourse._fetch_ppt_image`` so tests can monkey-patch it."""
         try:
-            return icourse.fetch_ppt_image(client, item)
+            return icourse._fetch_ppt_image(client, item)
         finally:
             if self._reporter:
                 self._reporter.image_progress_tick(sub_id)
@@ -205,12 +205,12 @@ class AudioDownloader:
         try:
             self._sem.acquire()
             try:
-                url = client.get_video_url(course_id, sub_id)
-                if not url:
+                stream = client.get_stream_params(course_id, sub_id)
+                if not stream:
                     self._pop_if_mine(sub_id, pending)
                     self._sem.release()
                     return
-                vpn_url, headers = client.get_stream_params(url)
+                vpn_url, headers = stream
                 path = os.path.join(self._dir, f"{sub_id}.raw")
                 if os.path.exists(path):
                     os.remove(path)

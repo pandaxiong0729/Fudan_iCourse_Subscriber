@@ -42,6 +42,7 @@ import time
 from typing import TYPE_CHECKING, Optional
 
 from src.ai import bucketer
+from src.api.icourse import LectureUnavailable
 from src.pipeline.ppt_pipeline import PPTPipeline
 from src.ai.transcriber import IncompleteAudioError, NoAudioStreamError
 from src.runtime import config
@@ -90,6 +91,9 @@ class LectureRunner:
         t_start = time.time()
         self._reporter.lecture_start(course_title, sub_title, date)
 
+        if not self._can_process(course_id, sub_id):
+            return None
+
         existing = self._db.get_lecture(sub_id)
         # ── Phase A — short-circuit if a summary already exists ─────────
         if self._has_summary(existing):
@@ -116,7 +120,8 @@ class LectureRunner:
         # Done BEFORE ASR so the next audio download can start filling its
         # AudioDownloader slot while we transcribe.  Both audio + image
         # prefetches are idempotent so this is safe to call any time.
-        self._schedule_next(next_info)
+        if not self._schedule_next(next_info):
+            next_info = None
 
         # ── Phase D — ASR transcription ────────────────────────────────
         transcript, transcript_segments = self._get_transcript(
@@ -186,10 +191,20 @@ class LectureRunner:
         as the in-loop Phase C prefetch."""
         self._schedule_next((course_id, sub_id))
 
-    def _schedule_next(self, next_info: Optional[tuple[str, str]]):
+    def _can_process(self, course_id: str, sub_id: str) -> bool:
+        try:
+            self._client.get_sub_info(course_id, sub_id)
+            return True
+        except LectureUnavailable as exc:
+            self._reporter.info(f"    [Skip] {exc}")
+            return False
+
+    def _schedule_next(self, next_info: Optional[tuple[str, str]]) -> bool:
         if next_info is None:
-            return
+            return False
         next_course, next_sub = next_info
+        if not self._can_process(next_course, next_sub):
+            return False
         # Image prefetch is always useful; the audio download — a full
         # ffmpeg pull of the lecture — only when the next lecture will
         # actually be ASR-transcribed.  Both are idempotent so repeated
@@ -197,10 +212,11 @@ class LectureRunner:
         # until a download slot frees.
         self._scheduler.prefetch_lecture(
             self._client, next_course, next_sub,
-            audio=self._needs_audio(next_sub),
+            audio=self._needs_audio(next_course, next_sub),
         )
+        return True
 
-    def _needs_audio(self, sub_id: str) -> bool:
+    def _needs_audio(self, course_id: str, sub_id: str) -> bool:
         """False when transcription won't need the audio stream: a cached
         transcript exists, or the official transcript looks usable.  Keeps
         prefetching from spending a download slot (and a full lecture of
@@ -210,7 +226,7 @@ class LectureRunner:
             return False
         if config.USE_OFFICIAL_TRANSCRIPT:
             try:
-                segments = self._client.get_transcript_segments(sub_id)
+                segments = self._client.get_transcript_segments(course_id, sub_id)
                 # No tail hint at prefetch time — the lecture's PPT rows
                 # aren't registered yet.  _get_transcript re-checks with
                 # the hint and schedules the download then if needed.
@@ -268,7 +284,7 @@ class LectureRunner:
         # The manual option prefers official subtitles; both workflow types
         # use the same fallback below if the video URL is unavailable.
         if config.USE_OFFICIAL_TRANSCRIPT:
-            official = self._try_official_transcript(sub_id)
+            official = self._try_official_transcript(course_id, sub_id)
             if official is not None:
                 return official
 
@@ -288,7 +304,7 @@ class LectureRunner:
                 self._reporter.info(
                     "    No video URL, trying official transcript."
                 )
-                official = self._try_official_transcript(sub_id)
+                official = self._try_official_transcript(course_id, sub_id)
                 if official is not None:
                     return official
             # AudioDownloader returns None when get_video_url() returned
@@ -337,12 +353,12 @@ class LectureRunner:
         return transcript, segments
 
     def _try_official_transcript(
-            self, sub_id: str) -> tuple[str, list[dict]] | None:
+            self, course_id: str, sub_id: str) -> tuple[str, list[dict]] | None:
         """Fetch and save a usable official transcript for either source path."""
         try:
             segments = self._official_cache.pop(sub_id, None)
             if segments is None:
-                segments = self._client.get_transcript_segments(sub_id)
+                segments = self._client.get_transcript_segments(course_id, sub_id)
             # Phase B registered PPT rows, so the final screenshot gives a
             # lower bound for detecting a missing subtitle tail.
             duration_hint = self._db.get_max_ppt_created_sec(sub_id)

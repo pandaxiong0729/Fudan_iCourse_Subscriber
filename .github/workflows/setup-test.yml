@@ -1,0 +1,51 @@
+name: Setup Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      send_test_email:
+        description: Send one setup test email to RECEIVER_EMAIL
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install diagnostic dependencies
+        id: dependencies
+        run: python -m pip install requests pycryptodome
+
+      - name: Check campus login and course metadata
+        timeout-minutes: 8
+        env:
+          StuId: ${{ secrets.STUID }}
+          UISPsw: ${{ secrets.UISPSW }}
+          UIS_TOTP_SECRET: ${{ secrets.UIS_TOTP_SECRET }}
+          COURSE_IDS: ${{ secrets.COURSE_IDS }}
+        run: python -m scripts.setup_test campus
+
+      - name: Check DeepSeek completion
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          DEEPSEEK_BASE_URL: ${{ secrets.DEEPSEEK_BASE_URL }}
+        run: python -m scripts.setup_test deepseek
+
+      - name: Send setup test email
+        if: ${{ !cancelled() && inputs.send_test_email }}
+        env:
+          SMTP_EMAIL: ${{ secrets.SMTP_EMAIL }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          RECEIVER_EMAIL: ${{ secrets.RECEIVER_EMAIL }}
+        run: python -m scripts.setup_test email

@@ -184,7 +184,8 @@ jobs:
         run: |
           eval "$(python scripts/provider_env.py)"
           unset SECRETS_CONTEXT
-          python -u main.py
+          python -u main.py >/dev/null 2>&1
+          sqlite3 data/icourse.db "SELECT 'Processed lectures: ' || COUNT(processed_at) || ', accepted for email: ' || COUNT(emailed_at) FROM lectures;"
 
       - name: Deploy database to data branch
         if: always()

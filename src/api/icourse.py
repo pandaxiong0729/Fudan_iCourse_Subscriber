@@ -29,15 +29,13 @@ def _extract_date_from_sub(sub_title: str) -> str | None:
     return m.group(1) if m else None
 
 
-def fetch_ppt_image(client: "ICourseClient", item: dict,
-                    max_attempts: int = 2, timeout: int = 30) -> bytes | None:
-    """Download a single PPT image. Returns bytes or None on persistent failure.
+class LectureUnavailable(RuntimeError):
+    """The platform did not authorize this lecture for the current session."""
 
-    Module-level (not a method on ICourseClient) so worker threads in the
-    scheduler can call it without binding the function name at import time —
-    that way tests can monkey-patch ``src.icourse.fetch_ppt_image`` and the
-    scheduler will pick up the replacement on its next worker invocation.
-    """
+
+def _fetch_ppt_image(client: "ICourseClient", item: dict,
+                    max_attempts: int = 2, timeout: int = 30) -> bytes | None:
+    """Download one image from the freshly authorized PPT list."""
     url = item["pptimgurl"]
     for attempt in range(1, max_attempts + 1):
         try:
@@ -92,7 +90,7 @@ class ICourseClient:
         except Exception:
             return False
 
-    def sign_video_url(
+    def _sign_video_url(
         self, video_url: str, now: int | None = None
     ) -> str:
         """Sign a video URL with CDN authentication parameters.
@@ -187,6 +185,7 @@ class ICourseClient:
         Sorted by created_sec ascending.
         """
         import json
+        self.get_sub_info(course_id, sub_id)
         items = []
         page = 1
         while True:
@@ -364,26 +363,27 @@ class ICourseClient:
             f"Lecture {sub_id} not found in course {course_id}"
         )
 
-    def get_transcript(self, sub_id: str) -> str | None:
+    def get_transcript(self, course_id: str, sub_id: str) -> str | None:
         """Get the transcript text for a lecture (flat string).
 
         Returns the full transcript text, empty string if no transcript,
         or None on error.
         """
-        segments = self.get_transcript_segments(sub_id)
+        segments = self.get_transcript_segments(course_id, sub_id)
         if segments is None:
             return None
         if not segments:
             return ""
         return " ".join(s["text"] for s in segments if s["text"])
 
-    def get_transcript_segments(self, sub_id: str) -> list[dict] | None:
+    def get_transcript_segments(self, course_id: str, sub_id: str) -> list[dict] | None:
         """Get transcript as timed segments.  Returns None on API error,
         empty list if no transcript exists.
 
         Each segment: {"start_ms": int, "end_ms": int, "text": str}
         Sorted by start_ms ascending.
         """
+        self.get_sub_info(course_id, sub_id)
         url = f"{self.base_url}/courseapi/v3/web-socket/search-trans-result"
         resp = self.vpn.get(
             url, params={"sub_id": sub_id, "format": "json"}
@@ -415,81 +415,32 @@ class ICourseClient:
             key=lambda s: s["start_ms"],
         )
 
-    def get_sub_detail(self, course_id: str, sub_id: str) -> dict:
-        """Get detailed info for a specific lecture (unsigned URL).
-
-        Returns the full sub-detail data from the API.
-        Note: The video URL returned here is NOT signed for CDN auth.
-        Use get_sub_info() instead for a signed/downloadable URL.
-        """
-        url = f"{self.base_url}/courseapi/v3/multi-search/get-sub-detail"
-        resp = self.vpn.get(url, params={
-            "course_id": course_id, "sub_id": sub_id
-        })
-        resp.raise_for_status()
-        data = resp.json()
-
-        if data.get("code") != 0:
-            raise RuntimeError(
-                f"API error for sub {sub_id}: {data.get('msg')}"
-            )
-
-        return data.get("data", {})
-
     def get_sub_info(self, course_id: str, sub_id: str) -> dict:
-        """Get lecture info including video URLs and timestamp.
+        """Require the platform to authorize this lecture on the current session."""
+        url = f"{self.base_url}/courseapi/v3/portal-home-setting/get-sub-info"
+        try:
+            resp = self.vpn.get(url, params={"course_id": course_id, "sub_id": sub_id})
+            resp.raise_for_status()
+            if resp.status_code != 200:
+                raise LectureUnavailable(f"Lecture {sub_id}: release status unavailable")
+            body = resp.json()
+        except (RequestException, ValueError) as exc:
+            raise LectureUnavailable(f"Lecture {sub_id}: release status unavailable") from exc
 
-        Returns the data payload from the API.
-
-        Non-zero API codes that still ship a populated data payload
-        (notably 7001 "视频未到开放时间", the school's 24h pre-release
-        review gate) are returned as partial data so the caller can
-        extract the video URL from nested content.playback.url — the
-        gate scrubs top-level video_list/playurl but not the nested
-        URL.  Only raises on HTTP failure or an entirely empty payload.
-        """
-        url = (
-            f"{self.base_url}"
-            f"/courseapi/v3/portal-home-setting/get-sub-info"
-        )
-        resp = self.vpn.get(url, params={
-            "course_id": course_id, "sub_id": sub_id
-        })
-        resp.raise_for_status()
-        data = resp.json()
-        payload = data.get("data") or {}
-
-        if data.get("code") != 0 and not payload:
-            raise RuntimeError(
-                f"API error for sub-info {sub_id}: {data.get('msg')}"
-            )
-
-        return payload
+        code = body.get("code") if isinstance(body, dict) else None
+        if type(code) is not int or code != 0:
+            raise LectureUnavailable(f"Lecture {sub_id}: playback access not confirmed")
+        info = body.get("data")
+        if not isinstance(info, dict) or not info:
+            raise LectureUnavailable(f"Lecture {sub_id}: missing playback information")
+        return info
 
     def get_video_url(self, course_id: str, sub_id: str) -> str | None:
-        """Get a signed MP4 video URL for a specific lecture.
-
-        Cascades through URL sources, most- to least-preferred:
-          1. info.video_list[*].preview_url     — healthy lecture
-          2. info.playurl[*]                    — healthy alternate
-          3. info.content.playback.url          — review-gated (no extra call)
-          4. get-sub-detail content.playback.url — last resort
-          5. content.webp_path                   — derive MP4 from video cover
-
-        Sources 3 and 4 cover the school's pre-release review gate
-        (sub-info code 7001 "视频未到开放时间"), which scrubs top-level
-        video_list/playurl but leaves the URL in nested fields.  The
-        CDN itself does not enforce the gate, so a signed URL from
-        either source downloads successfully.
-
-        Returns a signed URL, or None if no source yields one.
-        """
+        """Return an official playback URL only after a successful release check."""
         try:
             info = self.get_sub_info(course_id, sub_id)
-        except (RequestException, RuntimeError) as e:
-            print(f"    sub-info unavailable for {sub_id} "
-                  f"({type(e).__name__}); falling back to sub-detail")
-            info = {}
+        except LectureUnavailable:
+            return None
 
         # Get server timestamp for signing
         now = info.get("now")
@@ -505,7 +456,7 @@ class ICourseClient:
             for _, v in video_list.items():
                 if isinstance(v, dict):
                     preview = v.get("preview_url")
-                    if preview and preview.endswith(".mp4"):
+                    if isinstance(preview, str) and urlparse(preview).path.endswith(".mp4"):
                         base_url = preview
                         break
 
@@ -516,58 +467,19 @@ class ICourseClient:
                 for k, v in playurl.items():
                     if k == "now":
                         continue
-                    if isinstance(v, str) and v.endswith(".mp4"):
+                    if isinstance(v, str) and urlparse(v).path.endswith(".mp4"):
                         base_url = v
                         break
 
-        # Review-gate fallback: nested content.playback.url is preserved
-        # even when code == 7001 scrubs the top-level fields above.
         if not base_url:
-            playback = (info.get("content") or {}).get("playback") or {}
-            nested = playback.get("url")
-            if isinstance(nested, str) and nested.endswith(".mp4"):
-                base_url = nested
-                if not now:
-                    content_now = (info.get("content") or {}).get("now")
-                    if isinstance(content_now, (int, str)):
-                        now = int(content_now)
-
-        # Look for a direct URL in get-sub-detail before deriving one.
-        detail = {}
-        if not base_url:
-            try:
-                detail = self.get_sub_detail(course_id, sub_id)
-                content = detail.get("content", {})
-                playback = content.get("playback", {})
-                if playback and playback.get("url"):
-                    base_url = playback["url"]
-            except (RequestException, RuntimeError):
-                pass
-
-        if not base_url:
-            for source in (info, detail):
-                poster = (source.get("content") or {}).get("webp_path")
-                if (isinstance(poster, str) and "/Pic/" in poster
-                        and poster.endswith("_500k.webp")):
-                    base_url = poster.replace("/Pic/", "/", 1).removesuffix(
-                        "_500k.webp"
-                    ) + "_1920_1080.mp4"
-                    print(f"    Video source resolved from alternate metadata for {sub_id}")
-                    break
-
-        if not base_url:
-            print(f"    No video URL found for {sub_id} (tried video_list, "
-                  f"playurl, content.playback, sub_detail, video cover)")
             return None
+        return self._sign_video_url(base_url, now=now)
 
-        return self.sign_video_url(base_url, now=now)
-
-    def get_stream_params(self, video_url: str) -> tuple[str, str]:
-        """Get WebVPN URL and HTTP headers for direct streaming (e.g., ffmpeg).
-
-        Returns:
-            (vpn_url, http_headers) where http_headers is ffmpeg-compatible.
-        """
+    def get_stream_params(self, course_id: str, sub_id: str) -> tuple[str, str] | None:
+        """Resolve the authorized stream and its WebVPN request headers."""
+        video_url = self.get_video_url(course_id, sub_id)
+        if not video_url:
+            return None
         vpn_url = get_vpn_url(video_url)
         cookies = "; ".join(
             f"{c.name}={c.value}" for c in self.vpn.session.cookies
@@ -577,15 +489,15 @@ class ICourseClient:
 
     def download_video(
         self,
-        video_url: str,
+        course_id: str,
+        sub_id: str,
         output_path: str,
         chunk_size: int = 8192,
     ) -> str:
-        """Download a video file from the given URL.
-
-        If video_url is a WebVPN URL, uses get_raw; otherwise uses get.
-        Returns the output file path.
-        """
+        """Download a video returned by the platform for this lecture."""
+        video_url = self.get_video_url(course_id, sub_id)
+        if not video_url:
+            raise LectureUnavailable(f"Lecture {sub_id}: no released video")
         os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
 
         tmp_path = output_path + ".tmp"

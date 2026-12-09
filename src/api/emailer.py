@@ -4,6 +4,7 @@ import math
 from pathlib import Path
 import re
 import smtplib
+import ssl
 import subprocess
 import time
 import uuid
@@ -432,7 +433,7 @@ class Emailer:
         # Retry with exponential backoff
         for attempt in range(3):
             try:
-                with smtplib.SMTP_SSL(self.host, self.port) as server:
+                with smtplib.SMTP_SSL(self.host, self.port, context=ssl.create_default_context(), timeout=60) as server:
                     server.login(self.sender, self.password)
                     server.sendmail(self.sender, self.receiver, msg.as_string())
                 print(f"[Emailer] Sent: {subject}")

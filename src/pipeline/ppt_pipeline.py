@@ -293,6 +293,7 @@ class PPTPipeline:
         # Stage 1 — register pending rows from the current PPT list.
         # ``schedule`` is idempotent; usually the previous lecture's
         # prefetch already warmed the cache.
+        client.get_sub_info(course_id, sub_id)
         self._scheduler.image_cache.schedule(client, course_id, sub_id)
         ppt_items, cached = self._scheduler.image_cache.wait(sub_id)
         inserted = 0
@@ -305,11 +306,16 @@ class PPTPipeline:
         pending = self._db.get_pending_ppt_pages(sub_id)
         images: dict[int, bytes] = {}
         failed = 0
+        current_pages = {item["page_num"]: item for item in ppt_items}
         for p in pending:
             pn = p["page_num"]
+            # Old database rows can outlive a slide's publication.
+            item = current_pages.get(pn)
+            if item is None:
+                continue
             img = cached.get(pn)
             if img is None:
-                img = icourse.fetch_ppt_image(client, p)
+                img = icourse._fetch_ppt_image(client, item)
             if img is None:
                 self._db.update_ppt_page(sub_id, pn, None, "failed")
                 failed += 1
