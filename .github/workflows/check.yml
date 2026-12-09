@@ -15,6 +15,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: daily-icourse-subscription
+  cancel-in-progress: false
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -192,8 +196,10 @@ jobs:
           RECEIVER_EMAIL: ${{ secrets.RECEIVER_EMAIL }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: |
-          python -u main.py >/dev/null 2>&1
-          sqlite3 data/icourse.db "SELECT 'Processed lectures: ' || COUNT(processed_at) || ', accepted for email: ' || COUNT(emailed_at) FROM lectures;"
+          set -o pipefail
+          python -u main.py 2>&1 | sed -unE 's/^\[Usage\] ([0-9]+) cached, ([0-9]+) uncached, ([0-9]+) output$/API tokens: cached=\1 uncached=\2 output=\3/p'
+          sqlite3 data/icourse.db "SELECT 'Indexed: ' || COUNT(*) || ', transcribed: ' || COUNT(NULLIF(TRIM(transcript),'')) || ', summaries: ' || COUNT(NULLIF(TRIM(summary),'')) || ', accepted for email: ' || COUNT(emailed_at) FROM lectures;"
+          sqlite3 data/icourse.db "SELECT 'Lectures with OCR text: ' || COUNT(DISTINCT sub_id) FROM ppt_pages WHERE ocr_status='done' AND LENGTH(TRIM(text))>0;"
 
       - name: Deploy database to data branch
         if: always()

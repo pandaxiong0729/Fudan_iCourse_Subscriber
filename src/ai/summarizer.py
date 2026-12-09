@@ -116,6 +116,11 @@ class Summarizer:
         # plain "no usage" line so the summary still prints.
         usage = getattr(response, "usage", None)
         if usage is not None:
+            cached = getattr(usage, "prompt_cache_hit_tokens", 0) or 0
+            uncached = getattr(usage, "prompt_cache_miss_tokens", None)
+            if uncached is None:
+                uncached = max(0, (usage.prompt_tokens or 0) - cached)
+            print(f"[Usage] {cached} cached, {uncached} uncached, {usage.completion_tokens} output", flush=True)
             print(
                 f"[Summarizer] Done ({model}): "
                 f"{len(content)} chars input → {len(result)} chars output"
