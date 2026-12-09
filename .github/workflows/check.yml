@@ -180,6 +180,8 @@ jobs:
         env:
           CHECK_ONE_LECTURE: ${{ inputs.check_one_lecture && '1' || '0' }}
           USE_OFFICIAL_TRANSCRIPT: '1'
+          SYNC_COURSE_CATALOG: '0'
+          PROCESS_MINUTES: '240'
           StuId: ${{ secrets.STUID }}
           UISPsw: ${{ secrets.UISPSW }}
           UIS_TOTP_SECRET: ${{ secrets.UIS_TOTP_SECRET }}

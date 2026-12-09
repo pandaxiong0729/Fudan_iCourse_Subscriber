@@ -152,7 +152,7 @@ def _drive_lectures(client: ICourseClient, db: Database,
                     scheduler: Scheduler, transcriber: Transcriber,
                     summarizer: Summarizer, reporter: Reporter,
                     all_lectures: list[tuple[str, str, dict]],
-                    email_items: list) -> None:
+                    email_items: list, deadline: float | None = None) -> None:
     """Phase 2: run each lecture through LectureRunner.
 
     Pre-schedules the first lecture's prefetch (audio + images) before
@@ -170,6 +170,9 @@ def _drive_lectures(client: ICourseClient, db: Database,
     runner.prefetch_first(first_course, str(first_lec["sub_id"]))
 
     for i, (course_id, course_title, lecture) in enumerate(all_lectures):
+        if deadline is not None and time.monotonic() >= deadline:
+            reporter.info("Finishing this batch. Remaining lectures will be checked next time.")
+            break
         sub_id = str(lecture["sub_id"])
         next_info: tuple[str, str] | None = None
         if i + 1 < len(all_lectures):
@@ -294,6 +297,8 @@ def _crawl_semester_catalog(client: ICourseClient, db: Database,
 
 def run():
     """Single execution of the full pipeline."""
+    budget = int(os.environ.get("PROCESS_MINUTES", "0"))
+    deadline = time.monotonic() + budget * 60 if budget > 0 else None
     reporter = Reporter()
     reporter.run_header()
 
@@ -319,7 +324,8 @@ def run():
     email_items: list = []
 
     # Discover new semesters every run; only fetch catalogs not yet stored.
-    _crawl_semester_catalog(client, db, reporter)
+    if not config.COURSE_IDS or os.environ.get("SYNC_COURSE_CATALOG", "1") != "0":
+        _crawl_semester_catalog(client, db, reporter)
 
     if not config.COURSE_IDS:
         # Crawl-only mode: nothing to process, just persist + exit.
@@ -335,7 +341,7 @@ def run():
             all_lectures = all_lectures[:1]
         _drive_lectures(
             client, db, scheduler, transcriber, summarizer, reporter,
-            all_lectures, email_items,
+            all_lectures, email_items, deadline,
         )
 
     finally:
