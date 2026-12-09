@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import re
 import smtplib
 import ssl
 from contextlib import redirect_stderr, redirect_stdout
@@ -24,6 +25,27 @@ def check(label, operation, *args):
             code = str(error)
         else:
             code = type(error).__name__
+            stages = {
+                "_get_auth_context": "UIS redirect",
+                "_query_auth_methods": "UIS sign-in methods",
+                "_get_public_key": "UIS public key",
+                "_auth_execute": "UIS sign-in",
+                "_authenticate_totp": "UIS second factor",
+                "_get_cas_ticket": "UIS service ticket",
+                "_establish_session": "WebVPN session",
+                "authenticate_icourse": "iCourse CAS",
+            }
+            frame = error.__traceback__
+            stage = None
+            while frame:
+                stage = stages.get(frame.tb_frame.f_code.co_name, stage)
+                frame = frame.tb_next
+            if stage:
+                code += ", " + stage
+                for key, value in re.findall(r"\b(code|status)=(\d{3,5})\b", str(error)):
+                    code += f", {key} {value}"
+                if str(error).startswith("WebVPN session cold"):
+                    code += ", expired session"
             status = getattr(getattr(error, "response", None), "status_code", None)
             smtp_code = getattr(error, "smtp_code", None)
             if isinstance(status, int):
